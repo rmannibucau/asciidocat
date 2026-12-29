@@ -139,11 +139,12 @@ public final class Asciidocat {
     private static String usage() {
         return """
             Usage:
-              asciidocat [options] [file.adoc]
+              asciidocat [options] [file.adoc|file.md]
 
             Reads AsciiDoc from a file argument, or from standard input when no
             file is given (e.g. `cat file.adoc | asciidocat`), and prints it
             formatted with ANSI colors and styling.
+            The parser also supports Markdown fenced code blocks.
 
             Options:
               -h, --help            show this help

@@ -91,6 +91,9 @@ to force color while piping, or `--no-color` to always disable it.
 
 ## Rendering
 
+The AsciiDoc engine also recognizes Markdown fenced code blocks with optional
+language tags, in files and on stdin. This is not a full Markdown renderer.
+
 The renderer styles the common AsciiDoc constructs:
 
 - Headings: `#`, `##`, `###` markers with bold colored text.

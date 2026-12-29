@@ -43,14 +43,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 import java.util.Arrays;
+import java.util.regex.Pattern;
 
 /**
  * Renders a parsed AsciiDoc {@link Document} to formatted terminal text using
  * ANSI styling. Colors follow the Yupiik minisite theme palette.
  */
 public class PlainTextRenderer implements Visitor<String> {
-    /** Precompiled matcher for ANSI SGR sequences (\u001b[...m), used to compute visible width. */
-    private static final java.util.regex.Pattern ANSI_SGR = java.util.regex.Pattern.compile("\u001b\\[[0-9;]*m");
+    private static final String LINK_END = "\u001b]8;;\u001b\\";
+    private static final Pattern TERMINAL_ESCAPE =
+            Pattern.compile("\u001b(?:\\[[0-9;]*m|\\]8;[^\u001b]*\u001b\\\\)");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private StringBuilder output = new StringBuilder();
     private final boolean color;
@@ -527,9 +530,12 @@ public class PlainTextRenderer implements Visitor<String> {
         while (end > 0 && ansiStripped(lines[end - 1]).trim().isEmpty()) {
             end--;
         }
+        int width = 0;
         for (int i = 0; i < end; i++) {
-            final var line = lines[i];
-            output.append(bg).append(line.isEmpty() ? " " : line).append(Ansi.RESET).append('\n');
+            width = Math.max(width, visibleLength(lines[i]));
+        }
+        for (int i = 0; i < end; i++) {
+            output.append(bg).append(pad(lines[i], width)).append(Ansi.RESET).append('\n');
         }
         output.append('\n');
     }
@@ -824,23 +830,14 @@ public class PlainTextRenderer implements Visitor<String> {
         final StringBuilder word = new StringBuilder();
         final int[] lineLen = {0}; // visible length of the current line (ANSI stripped)
         final int n = text.length();
+        final var escape = TERMINAL_ESCAPE.matcher(text);
         int i = 0;
 
         while (i < n) {
             final char c = text.charAt(i);
-            if (c == '\u001b') { // ANSI escape: copy verbatim (zero visible width)
-                final int start = i;
-                i++;
-                if (i < n && text.charAt(i) == '[') {
-                    i++;
-                    while (i < n && (Character.isDigit(text.charAt(i)) || text.charAt(i) == ';')) {
-                        i++;
-                    }
-                    if (i < n && text.charAt(i) == 'm') {
-                        i++;
-                    }
-                }
-                word.append(text, start, i);
+            if (c == '\u001b' && escape.region(i, n).lookingAt()) {
+                word.append(text, i, escape.end());
+                i = escape.end();
                 continue;
             }
             if (c == '\n' || c == '\r') {
@@ -866,7 +863,36 @@ public class PlainTextRenderer implements Visitor<String> {
         if (out.isEmpty()) {
             out.add("");
         }
-        return out;
+        return containTerminalSpans(out);
+    }
+
+    // Close spans before padding and borders; reopen them on the next line of the cell.
+    private List<String> containTerminalSpans(final List<String> lines) {
+        final var styles = new StringBuilder();
+        String link = "";
+        for (int i = 0; i < lines.size(); i++) {
+            final var text = lines.get(i);
+            final var line = new StringBuilder(link).append(styles).append(text);
+            final var escape = TERMINAL_ESCAPE.matcher(text);
+            while (escape.find()) {
+                final var sequence = escape.group();
+                if (sequence.charAt(1) == ']') {
+                    link = LINK_END.equals(sequence) ? "" : sequence;
+                } else if (Ansi.RESET.equals(sequence)) {
+                    styles.setLength(0);
+                } else {
+                    styles.append(sequence);
+                }
+            }
+            if (!styles.isEmpty()) {
+                line.append(Ansi.RESET);
+            }
+            if (!link.isEmpty()) {
+                line.append(LINK_END);
+            }
+            lines.set(i, line.toString());
+        }
+        return lines;
     }
 
     private void flushWord(final StringBuilder line, final StringBuilder word, final int[] lineLen,
@@ -875,18 +901,18 @@ public class PlainTextRenderer implements Visitor<String> {
             return;
         }
         final var wordStr = word.toString();
-        final int wordLen = collectedVisible(word);
-        final int space = line.length() == 0 ? 0 : 1; // separator before the word
-        if (line.length() > 0 && lineLen[0] + space + wordLen > width) {
+        final int wordLen = visibleLength(wordStr);
+        final int space = lineLen[0] == 0 || wordLen == 0 ? 0 : 1;
+        if (lineLen[0] > 0 && lineLen[0] + space + wordLen > width) {
             out.add(line.toString());
             line.setLength(0);
             lineLen[0] = 0;
         }
-        if (line.length() > 0) {
+        if (lineLen[0] > 0 && space > 0) {
             line.append(' ');
             lineLen[0]++;
         }
-        appendWord(line, lineLen, wordStr, width, out);
+        appendWord(line, lineLen, wordStr, wordLen, width, out);
         word.setLength(0);
     }
 
@@ -897,8 +923,7 @@ public class PlainTextRenderer implements Visitor<String> {
      * carried along; each chunk starts with any leading styles of the word.
      */
     private void appendWord(final StringBuilder line, final int[] lineLen, final String word,
-                            final int width, final List<String> out) {
-        final int wordLen = collectedVisible(new StringBuilder(word));
+                            final int wordLen, final int width, final List<String> out) {
         if (wordLen <= width) {
             // whole word fits on this (possibly empty) line
             line.append(word);
@@ -906,76 +931,35 @@ public class PlainTextRenderer implements Visitor<String> {
             return;
         }
         // the word alone is wider than the column: split on visible characters
-        int visible = 0;
-        int start = 0;
         int i = 0;
         final int n = word.length();
+        final var escape = TERMINAL_ESCAPE.matcher(word);
         while (i < n) {
             final char c = word.charAt(i);
-            if (c == '\u001b') { // zero-width ANSI escape, copy through
-                i++;
-                while (i < n && word.charAt(i) != 'm') {
-                    i++;
-                }
-                if (i < n) {
-                    i++;
-                }
+            if (c == '\u001b' && escape.region(i, n).lookingAt()) {
+                line.append(word, i, escape.end());
+                i = escape.end();
                 continue;
             }
-            visible++;
-            if (visible >= width) {
-                final var chunk = word.substring(start, i + 1);
-                line.append(chunk);
-                lineLen[0] += visible;
-                if (i + 1 < n) {
-                    out.add(line.toString());
-                    line.setLength(0);
-                    lineLen[0] = 0;
-                }
-                start = i + 1;
-                visible = 0;
+            if (lineLen[0] == width) {
+                out.add(line.toString());
+                line.setLength(0);
+                lineLen[0] = 0;
             }
+            line.append(c);
+            lineLen[0]++;
             i++;
         }
-        final var tail = word.substring(start);
-        if (!tail.isEmpty()) {
-            line.append(tail);
-            lineLen[0] += visible;
-        }
-    }
-
-    /**
-     * Visible length of the accumulated ANSI-capable builder (counts only non-SGR chars).
-     */
-    private int collectedVisible(final StringBuilder builder) {
-        int len = 0;
-        int i = 0;
-        final int n = builder.length();
-        while (i < n) {
-            final char c = builder.charAt(i);
-            if (c == '\u001b') {
-                while (i < n && builder.charAt(i) != 'm') {
-                    i++;
-                }
-                if (i < n) {
-                    i++;
-                }
-            } else {
-                len++;
-                i++;
-            }
-        }
-        return len;
     }
 
     private int visibleLength(final String s) {
-        return ANSI_SGR.matcher(s).replaceAll("").length();
+        return ansiStripped(s).length();
     }
 
     /** Length of the longest whitespace-delimited token in a cell (ANS-stripped, 0 if none). */
     private int longestWord(final String s) {
         var max = 0;
-        for (final var token : ANSI_SGR.matcher(s).replaceAll("").split("\\s+")) {
+        for (final var token : WHITESPACE.split(ansiStripped(s))) {
             if (token.length() > max) {
                 max = token.length();
             }
@@ -1021,7 +1005,7 @@ public class PlainTextRenderer implements Visitor<String> {
     }
 
     private int sttyCols(final String out) {
-        final var parts = out.split("\\s+");
+        final var parts = WHITESPACE.split(out);
         if (parts.length >= 2) {
             try {
                 return Integer.parseInt(parts[1]);
@@ -1033,6 +1017,6 @@ public class PlainTextRenderer implements Visitor<String> {
     }
 
     private static String ansiStripped(final String s) {
-        return ANSI_SGR.matcher(s).replaceAll("");
+        return TERMINAL_ESCAPE.matcher(s).replaceAll("");
     }
 }
