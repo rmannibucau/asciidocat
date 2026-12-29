@@ -534,9 +534,15 @@ public class PlainTextRenderer implements Visitor<String> {
         for (int i = 0; i < end; i++) {
             width = Math.max(width, visibleLength(lines[i]));
         }
+        final var multiline = end > 1;
+        final var sidePadding = multiline ? " " : "";
+        final var blankRow = multiline ? bg + " ".repeat(width + 2) + Ansi.RESET + '\n' : "";
+        output.append(blankRow);
         for (int i = 0; i < end; i++) {
-            output.append(bg).append(pad(lines[i], width)).append(Ansi.RESET).append('\n');
+            output.append(bg).append(sidePadding).append(pad(lines[i], width)).append(sidePadding)
+                    .append(Ansi.RESET).append('\n');
         }
+        output.append(blankRow);
         output.append('\n');
     }
 

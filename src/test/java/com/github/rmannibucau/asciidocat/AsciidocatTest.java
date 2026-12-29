@@ -71,9 +71,16 @@ class AsciidocatTest {
         final var background = rows.get(0).substring(0, rows.get(0).indexOf('m') + 1);
         assertTrue(background.startsWith("\u001b[48;2;"));
         assertTrue(rows.stream().allMatch(row -> row.startsWith(background) && row.endsWith(Ansi.RESET)));
-        assertEquals(List.of("echo \"hello\"", " ".repeat(12), "  exit 0" + " ".repeat(4)),
+        final var blankRow = " ".repeat(14);
+        assertEquals(List.of(blankRow, " echo \"hello\" ", blankRow, "   exit 0" + " ".repeat(5), blankRow),
                 rows.stream().map(row -> TERMINAL_ESCAPE.matcher(row).replaceAll("")).toList());
         assertEquals("echo \"hello\"\n\n  exit 0\n", render(file));
+    }
+
+    @Test
+    void keepsSingleLineHighlightedCodeCompact(@TempDir final Path dir) throws IOException {
+        final var file = Files.writeString(dir.resolve("block.adoc"), "[source,bash]\n----\necho hello\n----\n");
+        assertEquals("echo hello\n", TERMINAL_ESCAPE.matcher(render(file, "--color=always")).replaceAll(""));
     }
 
     @Test
